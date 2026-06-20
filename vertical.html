@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>液体銅 連続鋳造流体シミュレーション（無限深さ対応）</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #0f172a; color: #e2e8f0; }
+        .canvas-container {
+            position: relative;
+            background-color: #020617;
+            border: 2px solid #334155;
+            border-radius: 0.75rem;
+            overflow: hidden;
+            width: 100%;
+            max-height: 70vh;
+        }
+        canvas {
+            image-rendering: auto;
+            width: 100%;
+            display: block;
+        }
+        /* 下方無限を表現するためのグラデーションマスク */
+        .infinite-overlay {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 80px;
+            background: linear-gradient(to bottom, rgba(2, 6, 23, 0) 0%, rgba(2, 6, 23, 0.95) 100%);
+            pointer-events: none;
+            display: flex;
+            align-items: flex-end;
+            justify-content: center;
+            padding-bottom: 8px;
+        }
+    </style>
+</head>
+<body class="flex flex-col min-h-screen p-4 font-sans">
+
+    <header class="mb-4">
+        <h1 class="text-2xl font-bold text-orange-400">液体銅 連続鋳造2D流体シミュレーション</h1>
+        <p class="text-sm text-slate-400">流出境界（下端開放）と引き抜き速度（Casting Speed）の実装による、無限の深さ方向流動モデル</p>
+    </header>
+
+    <main class="flex flex-col lg:flex-row gap-6 flex-grow">
+        <!-- シミュレーション表示エリア -->
+        <div class="flex-grow flex flex-col justify-center items-center bg-slate-900/50 p-4 rounded-xl border border-slate-800">
+            <div class="w-full flex justify-between text-xs text-slate-400 mb-2 px-2">
+                <span>← 左凝固シェル壁 (500mm)</span>
+                <span class="text-orange-300 font-semibold">スラブ幅: 1000mm × 観察深さ: 500mm（下端は無限下方へ流出）</span>
+                <span>右凝固シェル壁 (500mm) →</span>
+            </div>
+            
+            <div class="canvas-container">
+                <canvas id="simCanvas"></canvas>
+                <div class="infinite-overlay">
+                    <span class="text-[11px] text-slate-500 tracking-widest font-mono uppercase">↓ 無限下方へ連続流出 (Open Boundary) ↓</span>
+                </div>
+            </div>
+
+            <div class="mt-3 text-xs text-slate-400 w-full flex flex-wrap justify-around gap-2">
+                <span class="flex items-center gap-1"><span class="w-3 h-3 bg-red-600 rounded-full"></span>赤色: 新たに流入した超高温溶湯</span>
+                <span class="flex items-center gap-1"><span class="w-3 h-3 bg-yellow-500 rounded-full"></span>橙・黄色: 循環する高温溶湯</span>
+                <span class="flex items-center gap-1"><span class="text-slate-500">⏳</span>下端に達した流れは反射せずそのまま流出します</span>
+            </div>
+        </div>
+
+        <!-- コントロールパネル -->
+        <div class="w-full lg:w-96 bg-slate-800 p-6 rounded-xl shadow-xl flex flex-col gap-4 border border-slate-700">
+            <h2 class="text-lg font-semibold text-orange-300 border-b border-slate-600 pb-2">物理・操作パラメータ</h2>
+            
+            <div class="bg-slate-900/60 p-3 rounded-lg text-xs text-slate-300 flex flex-col gap-1">
+                <div class="font-bold text-orange-400 mb-1">【液体銅 物理プロパティ】</div>
+                <div>・密度 (&rho;): 8,000 kg/m³</div>
+                <div>・動粘性係数 (&nu;): 4.3 × 10⁻⁷ m²/s</div>
+                <div>・スラブ厚み (代表値): 200 mm</div>
+                <div>・浸漬ノズル: 左右対称2孔 (&phi;30mm)</div>
+            </div>
+
+            <div>
+                <label class="block text-sm mb-1 flex justify-between">
+                    <span>ノズル吐出流速 (Inflow Speed)</span>
+                    <span id="valSpeed" class="text-orange-400 font-mono">1.2 m/s</span>
+                </label>
+                <input type="range" id="paramSpeed" min="0.2" max="3.0" step="0.1" value="1.2" class="w-full accent-orange-500">
+                <p class="text-[10px] text-slate-400 mt-1">ノズルから左右に噴出する流速</p>
+            </div>
+
+            <div>
+                <label class="block text-sm mb-1 flex justify-between">
+                    <span>引き抜き速度 (Casting Speed $V_c$)</span>
+                    <span id="valCastSpeed" class="text-orange-400 font-mono">1.5 m/min</span>
+                </label>
+                <input type="range" id="paramCastSpeed" min="0.2" max="4.0" step="0.1" value="1.5" class="w-full accent-orange-500">
+                <p class="text-[10px] text-slate-400 mt-1">スラブが下方に引き抜かれる定常速度</p>
+            </div>
+
+            <div>
+                <label class="block text-sm mb-1 flex justify-between">
+                    <span>ノズル吐出角度 (Discharge Angle)</span>
+                    <span id="valAngle" class="text-orange-400 font-mono">15°</span>
+                </label>
+                <input type="range" id="paramAngle" min="-30" max="60" value="15" class="w-full accent-orange-500">
+                <p class="text-[10px] text-slate-400 mt-1">水平(0°)から下向き(正値)・上向き(負値)</p>
+            </div>
+
+            <div>
+                <label class="block text-sm mb-1 flex justify-between">
+                    <span>ノズル浸漬深さ (Depth)</span>
+                    <span id="valDepth" class="text-orange-400 font-mono">120 mm</span>
+                </label>
+                <input type="range" id="paramDepth" min="40" max="250" step="10" value="120" class="w-full accent-orange-500">
+                <p class="text-[10px] text-slate-400 mt-1">湯面(上端)から吐出孔中心までの深さ</p>
+            </div>
+
+            <div class="border-t border-slate-700 my-2"></div>
+
+            <div class="flex flex-col gap-2">
+                <span class="text-xs font-semibold text-slate-400">可視化オプション</span>
+                <div class="flex items-center gap-2">
+                    <input type="checkbox" id="showVectors" class="w-4 h-4 accent-orange-500">
+                    <label for="showVectors" class="text-sm cursor-pointer select-none">速度ベクトルを表示</label>
+                </div>
+                <div class="flex items-center gap-2">
+                    <input type="checkbox" id="showParticles" checked class="w-4 h-4 accent-orange-500">
+                    <label for="showParticles" class="text-sm cursor-pointer select-none">流線パーティクルを表示</label>
+                </div>
+            </div>
+
+            <div class="mt-auto pt-4 border-t border-slate-700 flex gap-2">
+                <button id="btnReset" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-2 rounded-lg transition-colors font-medium">リセット</button>
+                <button id="btnPause" class="flex-1 bg-orange-600 hover:bg-orange-700 text-white py-2 rounded-lg transition-colors font-medium">一時停止</button>
+            </div>
+        </div>
+    </main>
+
+<script>
+/**
+ * Infinite Depth Molten Metal Fluid Dynamics
+ * Grid: 100 cells horizontally (representing 1000mm -> 1 cell = 10mm)
+ * 50 cells vertically (representing 500mm -> 1 cell = 10mm)
+ */
+
+const NX = 100; // 横方向 (1000mm)
+const NY = 50;  // 縦方向 (500mm)
+const size = (NX + 2) * (NY + 2);
+const iter = 14; 
+
+// 液体銅の低粘性を安定して解くための倍率調整値
+const simViscosity = 0.000015; 
+
+let s = new Float32Array(size);
+let density = new Float32Array(size);
+let Vx = new Float32Array(size);
+let Vy = new Float32Array(size);
+let Vx0 = new Float32Array(size);
+let Vy0 = new Float32Array(size);
+
+let isPaused = false;
+let inflowSpeed = 1.2;      // m/s
+let castingSpeedMin = 1.5;  // m/min
+let dischargeAngle = 15;    // 度
+let nozzleDepthMM = 120;    // mm
+
+let dt = 0.07;
+
+// 描画関連
+const canvas = document.getElementById('simCanvas');
+const ctx = canvas.getContext('2d');
+
+// 1000x500の比率 (2:1)
+const canvasWidth = 1000;
+const canvasHeight = 500;
+canvas.width = canvasWidth;
+canvas.height = canvasHeight;
+
+const cellW = canvasWidth / NX;
+const cellH = canvasHeight / NY;
+
+// 流線再現用パーティクル
+const particles = [];
+const numParticles = 350;
+for (let i = 0; i < numParticles; i++) {
+    particles.push({
+        x: Math.random() * canvasWidth,
+        y: Math.random() * canvasHeight,
+        age: Math.random() * 120
+    });
+}
+
+// 2Dインデックス変換
+function IX(x, y) {
+    x = Math.max(0, Math.min(x, NX + 1));
+    y = Math.max(0, Math.min(y, NY + 1));
+    return x + (NX + 2) * y;
+}
+
+// 境界条件処理 (無限深さ・流出境界対応)
+function set_bnd(b, x) {
+    // 1. 上部自由表面 (湯面：y = 0)
+    for (let i = 1; i <= NX; i++) {
+        x[IX(i, 0)] = b === 2 ? -x[IX(i, 1)] : x[IX(i, 1)];
+    }
+
+    // 2. 下部境界 (流出境界：y = NY + 1)
+    // 勾配ゼロ (Neumann条件) にすることで、流速や濃度がそのまま無限遠へ抜けていく
+    const vc_m_s = (castingSpeedMin / 60); // m/s換算
+    const vc_sim = vc_m_s * 5;             // シミュレーションスケールへのスケーリング
+    
+    for (let i = 1; i <= NX; i++) {
+        if (b === 2) {
+            // Y方向速度は、自由流出かつ引き抜き速度に漸近させる
+            x[IX(i, NY + 1)] = x[IX(i, NY)] * 0.9 + vc_sim * 0.1;
+        } else {
+            x[IX(i, NY + 1)] = x[IX(i, NY)];
+        }
+    }
+
+    // 3. 左右壁面 (凝固シェル：x = 0, x = NX + 1)
+    for (let j = 1; j <= NY; j++) {
+        x[IX(0, j)] = b === 1 ? -x[IX(1, j)] : x[IX(1, j)];
+        x[IX(NX + 1, j)] = b === 1 ? -x[IX(NX, j)] : x[IX(NX, j)];
+    }
+    
+    // 4. 角の補正
+    x[IX(0, 0)] = 0.5 * (x[IX(1, 0)] + x[IX(0, 1)]);
+    x[IX(0, NY + 1)] = 0.5 * (x[IX(1, NY + 1)] + x[IX(0, NY)]);
+    x[IX(NX + 1, 0)] = 0.5 * (x[IX(NX, 0)] + x[IX(NX + 1, 1)]);
+    x[IX(NX + 1, NY + 1)] = 0.5 * (x[IX(NX, NY + 1)] + x[IX(NX + 1, NY)]);
+}
+
+function lin_solve(b, x, x0, a, c) {
+    let cRecip = 1.0 / c;
+    for (let k = 0; k < iter; k++) {
+        for (let j = 1; j <= NY; j++) {
+            for (let i = 1; i <= NX; i++) {
+                x[IX(i, j)] = (x0[IX(i, j)] + a * (
+                    x[IX(i + 1, j)] + x[IX(i - 1, j)] + x[IX(i, j + 1)] + x[IX(i, j - 1)]
+                )) * cRecip;
+            }
+        }
+        set_bnd(b, x);
+    }
+}
+
+function diffuse(b, x, x0, diff, dt) {
+    let a = dt * diff * NX * NY;
+    lin_solve(b, x, x0, a, 1 + 4 * a);
+}
+
+function advect(b, d, d0, u, v, dt) {
+    let i0, j0, i1, j1;
+    let x, y, s0, t0, s1, t1;
+    let dt0_x = dt * NX;
+    let dt0_y = dt * NY;
+
+    for (let j = 1; j <= NY; j++) {
+        for (let i = 1; i <= NX; i++) {
+            x = i - dt0_x * u[IX(i, j)];
+            y = j - dt0_y * v[IX(i, j)];
+
+            if (x < 0.5) x = 0.5;
+            if (x > NX + 0.5) x = NX + 0.5;
+            i0 = Math.floor(x);
+            i1 = i0 + 1;
+
+            if (y < 0.5) y = 0.5;
+            if (y > NY + 0.5) y = NY + 0.5;
+            j0 = Math.floor(y);
+            j1 = j0 + 1;
+
+            s1 = x - i0;
+            s0 = 1.0 - s1;
+            t1 = y - j0;
+            t0 = 1.0 - t1;
+
+            d[IX(i, j)] =
+                s0 * (t0 * d0[IX(i0, j0)] + t1 * d0[IX(i0, j1)]) +
+                s1 * (t0 * d0[IX(i1, j0)] + t1 * d0[IX(i1, j1)]);
+        }
+    }
+    set_bnd(b, d);
+}
+
+function project(u, v, p, div) {
+    for (let j = 1; j <= NY; j++) {
+        for (let i = 1; i <= NX; i++) {
+            div[IX(i, j)] = -0.5 * (
+                (u[IX(i + 1, j)] - u[IX(i - 1, j)]) / NX +
+                (v[IX(i, j + 1)] - v[IX(i, j - 1)]) / NY
+            );
+            p[IX(i, j)] = 0;
+        }
+    }
+    set_bnd(0, div);
+    set_bnd(0, p);
+    lin_solve(0, p, div, 1, 4);
+
+    for (let j = 1; j <= NY; j++) {
+        for (let i = 1; i <= NX; i++) {
+            u[IX(i, j)] -= 0.5 * NX * (p[IX(i + 1, j)] - p[IX(i - 1, j)]);
+            v[IX(i, j)] -= 0.5 * NY * (p[IX(i, j + 1)] - p[IX(i, j - 1)]);
+        }
+    }
+    set_bnd(1, u);
+    set_bnd(2, v);
+}
+
+function dens_step(x, x0, u, v, dt) {
+    for (let i = 0; i < size; i++) {
+        x0[i] = x[i] * 0.99; // 開放流出を模擬するため適度に自然減衰
+    }
+    advect(0, x, x0, u, v, dt);
+}
+
+function vel_step(u, v, u0, v0, visc, dt) {
+    for (let i = 0; i < size; i++) {
+        u0[i] = u[i];
+        v0[i] = v[i];
+    }
+    diffuse(1, u, u0, visc, dt);
+    diffuse(2, v, v0, visc, dt);
+    project(u, v, u0, v0);
+
+    for (let i = 0; i < size; i++) {
+        u0[i] = u[i];
+        v0[i] = v[i];
+    }
+    advect(1, u, u0, u0, v0, dt);
+    advect(2, v, v0, u0, v0, dt);
+    project(u, v, u0, v0);
+}
+
+function init() {
+    s.fill(0);
+    density.fill(0);
+    Vx.fill(0);
+    Vy.fill(0);
+    Vx0.fill(0);
+    Vy0.fill(0);
+}
+
+// 2穴ノズルからの流入と、定常的な引き抜き速度（下方フォース）の重畳
+function applySource() {
+    const cx = Math.floor(NX / 2); // 50セル目 (中央)
+    
+    // 深さの設定 (10mm = 1セル)
+    const cy = Math.max(1, Math.min(NY - 5, Math.floor(nozzleDepthMM / 10)));
+    const offset = 2; // ノズル半径に相当するオフセット (20mm)
+
+    // ノズル内部を固体壁として遮蔽
+    for (let j = 1; j <= cy; j++) {
+        for (let i = cx - offset + 1; i < cx + offset; i++) {
+            let idx = IX(i, j);
+            Vx[idx] = 0;
+            Vy[idx] = 0;
+            density[idx] = 0;
+        }
+    }
+    
+    // 吐出角度計算
+    const rad = dischargeAngle * Math.PI / 180;
+    
+    const speedScale = inflowSpeed * 5.0; 
+    const forceX = Math.cos(rad) * speedScale;
+    const forceY = Math.sin(rad) * speedScale;
+
+    // 吐出穴 (左右)
+    const holeY = Math.max(1, cy - 1);
+
+    // 右穴 (約2セル分)
+    for (let dy = -1; dy <= 0; dy++) {
+        let idxR = IX(cx + offset, holeY + dy);
+        Vx[idxR] += forceX * dt;
+        Vy[idxR] += forceY * dt;
+        density[idxR] += 250.0;
+    }
+
+    // 左穴
+    for (let dy = -1; dy <= 0; dy++) {
+        let idxL = IX(cx - offset, holeY + dy);
+        Vx[idxL] -= forceX * dt; 
+        Vy[idxL] += forceY * dt;
+        density[idxL] += 250.0;
+    }
+
+    // 全システムに引き抜き速度による穏やかな定常下降流を付与
+    const vc_m_s = castingSpeedMin / 60; // m/s
+    const vc_sim = vc_m_s * 5;           // シミュレーションスケール
+    for (let j = 1; j <= NY; j++) {
+        for (let i = 1; i <= NX; i++) {
+            // ノズル内を除く流動領域に定常下方流を重畳
+            if (!(j <= cy && i > cx - offset && i < cx + offset)) {
+                Vy[IX(i, j)] += vc_sim * 0.05; 
+            }
+        }
+    }
+}
+
+// 補間速度取得
+function getVelocityAt(px, py) {
+    let i = Math.floor(px / cellW) + 1;
+    let j = Math.floor(py / cellH) + 1;
+    let idx = IX(i, j);
+    return { x: Vx[idx], y: Vy[idx] };
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+
+    // 1. 密度のカラーマップ
+    const imgData = ctx.createImageData(canvasWidth, canvasHeight);
+    const data = imgData.data;
+
+    for (let j = 1; j <= NY; j++) {
+        for (let i = 1; i <= NX; i++) {
+            let d = density[IX(i, j)];
+            d = Math.min(255, Math.max(0, d));
+            
+            let r = Math.min(255, d * 2.5);
+            let g = Math.min(255, d > 80 ? (d - 80) * 1.8 : 0);
+            let b = Math.min(255, d > 160 ? (d - 160) * 3 : 0);
+
+            let pxStart = Math.floor((i - 1) * cellW);
+            let pyStart = Math.floor((j - 1) * cellH);
+            let pxEnd = Math.ceil(i * cellW);
+            let pyEnd = Math.ceil(j * cellH);
+
+            for (let py = pyStart; py < pyEnd; py++) {
+                for (let px = pxStart; px < pxEnd; px++) {
+                    let idx = (py * canvasWidth + px) * 4;
+                    data[idx] = r;
+                    data[idx + 1] = g;
+                    data[idx + 2] = b;
+                    data[idx + 3] = r > 8 ? 255 : r * 30; 
+                }
+            }
+        }
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    // 2. 流線パーティクル
+    if (document.getElementById('showParticles').checked) {
+        ctx.fillStyle = "rgba(254, 215, 170, 0.75)";
+        for (let p of particles) {
+            let v = getVelocityAt(p.x, p.y);
+            p.x += v.x * 2.5;
+            p.y += v.y * 2.5;
+            p.age--;
+
+            // 画面外（特に下端から流出）または寿命で再生成
+            if (p.x < 0 || p.x > canvasWidth || p.y < 0 || p.y > canvasHeight || p.age <= 0) {
+                // ノズル出口近くから再放出
+                const isLeft = Math.random() > 0.5;
+                p.x = canvasWidth / 2 + (isLeft ? -20 : 20);
+                p.y = nozzleDepthMM * (canvasHeight / 500);
+                p.age = 60 + Math.random() * 60;
+            }
+
+            ctx.fillRect(p.x, p.y, 2, 2);
+        }
+    }
+
+    // 3. 速度ベクトル
+    if (document.getElementById('showVectors').checked) {
+        ctx.strokeStyle = "rgba(249, 115, 22, 0.35)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let j = 1; j <= NY; j += 2) {
+            for (let i = 1; i <= NX; i += 2) {
+                let x = (i - 0.5) * cellW;
+                let y = (j - 0.5) * cellH;
+                let vx = Vx[IX(i, j)];
+                let vy = Vy[IX(i, j)];
+                
+                if (Math.abs(vx) + Math.abs(vy) > 0.04) {
+                    ctx.moveTo(x, y);
+                    ctx.lineTo(x + vx * 12, y + vy * 12);
+                }
+            }
+        }
+        ctx.stroke();
+    }
+    
+    // 4. 耐火物ノズルの描画
+    ctx.fillStyle = "rgba(100, 116, 139, 0.95)";
+    const cxPx = canvasWidth / 2;
+    const cyCell = Math.max(1, Math.floor(NY * (nozzleDepthMM / 500)));
+    const cyPx = cyCell * cellH; 
+    const nozzleOuterW = cellW * 4; // 直径40mm相当
+    
+    // 浸漬ノズル本体
+    ctx.fillRect(cxPx - nozzleOuterW / 2, 0, nozzleOuterW, cyPx);
+    
+    // 吐出孔 (スリット)
+    ctx.fillStyle = "#020617";
+    ctx.fillRect(cxPx - nozzleOuterW / 2, cyPx - cellH * 2, cellW, cellH * 2); 
+    ctx.fillRect(cxPx + nozzleOuterW / 2 - cellW, cyPx - cellH * 2, cellW, cellH * 2); 
+
+    // ノズル中心中心線
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.4)";
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cxPx, 0);
+    ctx.lineTo(cxPx, cyPx);
+    ctx.stroke();
+    ctx.setLineDash([]);
+}
+
+function loop() {
+    if (!isPaused) {
+        applySource();
+        vel_step(Vx, Vy, Vx0, Vy0, simViscosity, dt);
+        dens_step(density, s, Vx, Vy, dt);
+    }
+    draw();
+    requestAnimationFrame(loop);
+}
+
+// コントロールリスナー
+document.getElementById('paramSpeed').addEventListener('input', (e) => {
+    inflowSpeed = parseFloat(e.target.value);
+    document.getElementById('valSpeed').innerText = inflowSpeed.toFixed(1) + " m/s";
+});
+
+document.getElementById('paramCastSpeed').addEventListener('input', (e) => {
+    castingSpeedMin = parseFloat(e.target.value);
+    document.getElementById('valCastSpeed').innerText = castingSpeedMin.toFixed(1) + " m/min";
+});
+
+document.getElementById('paramAngle').addEventListener('input', (e) => {
+    dischargeAngle = parseFloat(e.target.value);
+    document.getElementById('valAngle').innerText = dischargeAngle + "°";
+});
+
+document.getElementById('paramDepth').addEventListener('input', (e) => {
+    nozzleDepthMM = parseFloat(e.target.value);
+    document.getElementById('valDepth').innerText = nozzleDepthMM + " mm";
+});
+
+document.getElementById('btnReset').addEventListener('click', init);
+
+document.getElementById('btnPause').addEventListener('click', (e) => {
+    isPaused = !isPaused;
+    e.target.innerText = isPaused ? "再開" : "一時停止";
+    e.target.className = isPaused 
+        ? "flex-1 bg-green-600 hover:bg-green-700 text-white py-2 rounded-lg transition-colors font-medium"
+        : "flex-1 bg-orange-600 hover:bg-orange-700 text-white py-2 rounded-lg transition-colors font-medium";
+});
+
+// 開始
+init();
+loop();
+</script>
+</body>
+</html>
