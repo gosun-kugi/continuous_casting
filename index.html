@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>横型連続鋳造 ズンプ形成シミュレータ (時間加速コントロールモデル)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        canvas {
+            image-rendering: auto;
+            background-color: #05070f;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen flex flex-col">
+
+    <!-- ヘッダー -->
+    <header class="bg-gray-800 border-b border-gray-700 py-4 px-6 shadow-md">
+        <div class="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4">
+            <div>
+                <h1 class="text-2xl font-bold text-yellow-400 flex items-center gap-2">
+                    <span>横型連続鋳造 ズンプ形成シミュレータ</span>
+                    <span class="text-xs bg-red-500 text-white font-semibold px-2 py-0.5 rounded">時間加速対応版</span>
+                </h1>
+                <p class="text-xs text-gray-400 mt-1">演算負荷を調整し、スタートアップ過渡状態から定常状態への遷移時間を大幅に短縮可能</p>
+            </div>
+            <div class="flex gap-2">
+                <button id="btn-pause" class="bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-semibold px-4 py-2 rounded shadow transition flex items-center gap-1">
+                    <span id="btn-pause-text">一時停止</span>
+                </button>
+                <button id="btn-reset" class="bg-gray-700 hover:bg-gray-600 text-white font-semibold px-4 py-2 rounded shadow transition">
+                    リセット
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- メインコンテンツ -->
+    <main class="flex-1 max-w-7xl w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-4 gap-6">
+        
+        <!-- コントロールパネル (左側) -->
+        <div class="lg:col-span-1 bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-xl flex flex-col gap-6">
+            
+            <!-- 表示モード切替 -->
+            <div>
+                <h3 class="text-sm font-semibold text-gray-300 mb-3 border-b border-gray-700 pb-1">表示モード</h3>
+                <div class="grid grid-cols-2 gap-2">
+                    <button id="mode-temp" class="py-2 px-3 rounded text-sm font-medium transition bg-yellow-500 text-gray-900 shadow">
+                        温度分布 (℃)
+                    </button>
+                    <button id="mode-fs" class="py-2 px-3 rounded text-sm font-medium transition bg-gray-700 text-gray-300 hover:bg-gray-600">
+                        固相率 (Fs)
+                    </button>
+                </div>
+            </div>
+
+            <!-- 時間加速（シミュレーション速度）コントロール -->
+            <div>
+                <h3 class="text-sm font-semibold text-cyan-400 mb-3 border-b border-gray-700 pb-1 flex items-center justify-between">
+                    <span>時間加速設定</span>
+                    <span class="text-xs bg-cyan-950 text-cyan-400 px-2 py-0.5 rounded font-mono font-bold" id="val-substeps">2.0x (標準)</span>
+                </h3>
+                <div class="flex flex-col gap-2">
+                    <input type="range" id="param-substeps" min="5" max="60" step="5" value="30" class="w-full accent-cyan-500 cursor-pointer">
+                    <div class="flex justify-between text-[10px] text-gray-500">
+                        <span>スロー (5s/f)</span>
+                        <span>標準 (30s/f)</span>
+                        <span>超高速 (60s/f)</span>
+                    </div>
+                    <p class="text-[10px] text-gray-400 mt-1 leading-relaxed">
+                        ※描画1フレームあたりの計算回数（サブステップ数）を増減します。数値を上げるとシミュレーション時間が劇的に早く進みます。
+                    </p>
+                </div>
+            </div>
+
+            <!-- パラメータ調整 -->
+            <div class="flex flex-col gap-5">
+                <h3 class="text-sm font-semibold text-gray-300 border-b border-gray-700 pb-1">鋳造パラメータ</h3>
+                
+                <!-- 引抜速度 -->
+                <div class="flex flex-col gap-2">
+                    <div class="flex justify-between text-xs">
+                        <span class="text-gray-400">引抜速度 (Speed)</span>
+                        <span class="text-yellow-400 font-mono font-bold" id="val-speed">80 mm/min</span>
+                    </div>
+                    <input type="range" id="param-speed" min="20" max="180" step="5" value="80" class="w-full accent-yellow-500 cursor-pointer">
+                </div>
+
+                <!-- 流入温度 -->
+                <div class="flex flex-col gap-2">
+                    <div class="flex justify-between text-xs">
+                        <span class="text-gray-400">注湯流入温度 (Pour Temp)</span>
+                        <span class="text-yellow-400 font-mono font-bold" id="val-temp">1000 ℃</span>
+                    </div>
+                    <input type="range" id="param-temp" min="930" max="1060" step="10" value="1000" class="w-full accent-yellow-500 cursor-pointer">
+                </div>
+
+                <!-- モールド冷却強度 -->
+                <div class="flex flex-col gap-2">
+                    <div class="flex justify-between text-xs">
+                        <span class="text-gray-400">モールド熱伝達率 (h_mold)</span>
+                        <span class="text-yellow-400 font-mono font-bold" id="val-h">150 W/m²K</span>
+                    </div>
+                    <input type="range" id="param-h" min="50" max="500" step="10" value="150" class="w-full accent-yellow-500 cursor-pointer">
+                </div>
+            </div>
+
+            <!-- 二次冷却システム設定 -->
+            <div>
+                <h3 class="text-sm font-semibold text-gray-300 mb-3 border-b border-gray-700 pb-1">二次冷却システム</h3>
+                <div class="flex flex-col gap-3">
+                    <label class="text-xs text-gray-400">冷却方式選択:</label>
+                    <div class="flex flex-col gap-2 bg-gray-900/45 p-2 rounded border border-gray-700">
+                        <label class="flex items-center gap-2 cursor-pointer text-xs text-gray-300 hover:text-white">
+                            <input type="radio" name="cool-mode" value="air" class="accent-cyan-500">
+                            <span>空冷 (自然放熱: 30 W/m²K)</span>
+                        </label>
+                        <label class="flex items-center gap-2 cursor-pointer text-xs text-gray-300 hover:text-white">
+                            <input type="radio" name="cool-mode" value="mist" checked class="accent-cyan-500">
+                            <span>ミスト冷却 (中スプレー: 150 W/m²K)</span>
+                        </label>
+                        <label class="flex items-center gap-2 cursor-pointer text-xs text-gray-300 hover:text-white">
+                            <input type="radio" name="cool-mode" value="shower" class="accent-cyan-500">
+                            <span>シャワー水冷 (強スプレー: 400 W/m²K)</span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 物性値一覧 -->
+            <div class="bg-gray-900/60 p-3 rounded-lg border border-gray-750 text-xs flex flex-col gap-2">
+                <span class="font-semibold text-gray-300">黄銅 (Brass) の熱物性</span>
+                <div class="grid grid-cols-2 gap-y-1 gap-x-2 text-gray-400">
+                    <span>液相線温度 (Tl):</span><span class="text-right text-gray-200 font-mono">910 ℃</span>
+                    <span>固相線温度 (Ts):</span><span class="text-right text-gray-200 font-mono">885 ℃</span>
+                    <span>密度:</span><span class="text-right text-gray-200 font-mono">8400 kg/m³</span>
+                    <span>熱伝導率:</span><span class="text-right text-gray-200 font-mono">115 W/m·K</span>
+                    <span>凝固潜熱:</span><span class="text-right text-gray-200 font-mono">170 kJ/kg</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- メイン可視化エリア (右側) -->
+        <div class="lg:col-span-3 flex flex-col gap-4">
+            
+            <!-- キャンバス本体 -->
+            <div class="bg-gray-800 p-4 rounded-xl border border-gray-700 shadow-xl flex flex-col">
+                <div class="flex justify-between items-center mb-2">
+                    <div class="flex items-center gap-2">
+                        <span class="inline-block w-3 h-3 rounded-full bg-green-500 animate-pulse" id="status-dot"></span>
+                        <span class="text-sm font-semibold text-gray-200" id="status-text">計算実行中</span>
+                    </div>
+                    <div class="text-xs text-gray-400 font-mono">
+                        シミュレーション時間: <span id="sim-time" class="text-yellow-400 font-bold">0.0</span> 秒
+                    </div>
+                </div>
+
+                <!-- キャンバスを囲うコンテナ -->
+                <div class="relative overflow-hidden bg-black rounded border border-gray-900 p-1 flex justify-center items-center">
+                    <canvas id="canvas-sim" width="800" height="340" class="w-full h-auto block"></canvas>
+                </div>
+
+                <!-- カラーバー凡例 -->
+                <div class="mt-4 flex flex-col gap-1 bg-gray-900/50 p-3 rounded-lg">
+                    <div class="flex justify-between text-xs text-gray-400 px-1">
+                        <span id="scale-min">25 ℃ (冷却液)</span>
+                        <span id="scale-mid" class="text-yellow-500 font-semibold">900 ℃ (固液共存帯)</span>
+                        <span id="scale-max">1000 ℃ (注湯流入温度)</span>
+                    </div>
+                    <div id="colorbar" class="h-4 w-full rounded transition-all duration-300" style="background: linear-gradient(to right, #001233, #004baf, #00a4e4, #f2994a, #eb5757, #ffffff);"></div>
+                </div>
+            </div>
+
+            <!-- 分析インジケータ -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="bg-gray-800 p-4 rounded-xl border border-gray-700 shadow flex flex-col justify-between">
+                    <span class="text-xs text-gray-400">出口中心温度 (x = 1.2m)</span>
+                    <span class="text-2xl font-bold text-cyan-400 font-mono" id="stat-center-temp">-- ℃</span>
+                    <span class="text-[10px] text-gray-500">鋳片中心軸の最終端における測定値</span>
+                </div>
+                <div class="bg-gray-800 p-4 rounded-xl border border-gray-700 shadow flex flex-col justify-between">
+                    <span class="text-xs text-gray-400">最大液相深さ (Sump Depth)</span>
+                    <span class="text-2xl font-bold text-yellow-400 font-mono" id="stat-sump-depth">-- mm</span>
+                    <span class="text-[10px] text-gray-500">液相線(910℃)が到達する最長水平距離</span>
+                </div>
+                <div class="bg-gray-800 p-4 rounded-xl border border-gray-700 shadow flex flex-col justify-between">
+                    <span class="text-xs text-gray-400">完全凝固位置 (Solid limit)</span>
+                    <span class="text-2xl font-bold text-red-400 font-mono" id="stat-solid-depth">-- mm</span>
+                    <span class="text-[10px] text-gray-500">完全に固まる(885℃以下になる)位置</span>
+                </div>
+            </div>
+
+            <!-- 初期設定に関する仕様解説 -->
+            <div class="bg-gray-800/80 p-5 rounded-xl border border-gray-700 shadow text-xs leading-relaxed text-gray-300">
+                <h4 class="font-bold text-sm text-yellow-400 mb-2">🚀 時間加速（サブステップ法）の技術的原理</h4>
+                <ul class="list-disc pl-5 space-y-1.5 text-gray-400">
+                    <li><strong class="text-gray-200">描画更新と物理演算の完全分離</strong>: 
+                        ブラウザの描画周波数（通常60fps）を変更せずに、1フレームあたりに実行する微小時間ステップ（$dt = 0.002$ 秒）の反復計算回数（サブステップ数）のみを動的に変動させます。
+                    </li>
+                    <li><strong class="text-gray-200">リアルタイム性とのバランス</strong>: 
+                        設定値を「超高速（60サブステップ）」に設定すると、1回の描画で現実時間の $0.12$ 秒が経過するため、標準（30サブステップ、これまでの仕様である15ステップから、今回より滑らかな初期定常のため30ステップ基準へ改良）に比べて2倍のスピードでシミュレーション時間を進めることができます。
+                    </li>
+                    <li><strong class="text-gray-200">過渡ダイナミクスの可視化</strong>: 
+                        スタート直後のダミーバー押し出し段階や、引き抜き速度を急変させた際のズンプの過渡的変形など、整定までにリアルタイムで時間がかかるプロセスを快適・効率的に観察するのに最適です。
+                    </li>
+                </ul>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- フッター -->
+    <footer class="bg-gray-950 py-4 px-6 text-center text-xs text-gray-500 mt-auto border-t border-gray-900">
+        <p>© 2026 横型連続鋳造ズンプ伝熱解析システム | 時間加速・精密マルチグリッド物理モデル</p>
+    </footer>
+
+    <!-- シミュレーション制御スクリプト -->
+    <script>
+        // --- 定数および解像度 ---
+        const Nx = 120; // 長手方向 (1.2m, dx = 10mm)
+        const Ny = 40;  // 径方向 (300mm, dy = 7.5mm)
+        const dx = 0.01; 
+        const dy = 0.0075; 
+
+        // 黄銅の物性値
+        const RHO = 8400.0;     // 密度 kg/m³
+        const CP = 380.0;       // 比熱 J/(kg·K)
+        const K_COND = 115.0;   // 熱伝導率 W/(m·K)
+        const L_LATENT = 170000.0; // 潜熱 J/kg
+        const T_LIQ = 910.0;    // 液相線温度 ℃
+        const T_SOL = 885.0;    // 固相線温度 ℃
+        const T_COOL = 25.0;    // 冷却水温/ダミーバー初期温度 ℃
+
+        // 非対称流入口の位置 (円柱の中心より下側、半径100mmに該当するグリッド)
+        const inletYStart = 20; 
+        const inletYEnd = 33; 
+
+        // 計算用バッファ
+        let T = [];
+        let T_next = [];
+        let Fs = [];
+
+        // スライド・移流処理用の一時配列
+        let T_temp = [];
+
+        for (let i = 0; i < Nx; i++) {
+            T[i] = new Float64Array(Ny);
+            T_next[i] = new Float64Array(Ny);
+            Fs[i] = new Float64Array(Ny);
+            T_temp[i] = new Float64Array(Ny);
+        }
+
+        // 状態変数
+        let isRunning = true;
+        let simTime = 0.0;
+        let displayMode = 'temp'; 
+        let secCoolMode = 'mist'; // 'air', 'mist', 'shower'
+
+        // 制御パラメータの現在の値
+        let castSpeedMin = 80.0; // 初期引き抜き速度 mm/min
+        let T_inlet = 1000.0;     
+        let h_mold = 150.0;       
+        let h_spray = 150.0;      
+
+        // 時間加速設定：1描画フレームあたりの計算ループステップ数 (初期値30 = 標準)
+        let substeps = 30;
+
+        // アニメーション装飾用のカウンター
+        let animFrameCounter = 0;
+
+        // 移流スライド用の位置バッファ
+        let advectionAccumulator = 0.0;
+
+        // UIオブジェクト取得
+        const canvas = document.getElementById('canvas-sim');
+        const ctx = canvas.getContext('2d');
+        const btnPause = document.getElementById('btn-pause');
+        const btnPauseText = document.getElementById('btn-pause-text');
+        const btnReset = document.getElementById('btn-reset');
+        const modeTemp = document.getElementById('mode-temp');
+        const modeFs = document.getElementById('mode-fs');
+
+        const sliderSpeed = document.getElementById('param-speed');
+        const valSpeed = document.getElementById('val-speed');
+        const sliderTemp = document.getElementById('param-temp');
+        const valTemp = document.getElementById('val-temp');
+        const sliderH = document.getElementById('param-h');
+        const valH = document.getElementById('val-h');
+        const sliderSubsteps = document.getElementById('param-substeps');
+        const valSubsteps = document.getElementById('val-substeps');
+
+        const txtSimTime = document.getElementById('sim-time');
+        const txtCenterTemp = document.getElementById('stat-center-temp');
+        const txtSumpDepth = document.getElementById('stat-sump-depth');
+        const txtSolidDepth = document.getElementById('stat-solid-depth');
+        const statusDot = document.getElementById('status-dot');
+        const statusText = document.getElementById('status-text');
+
+        const colorbar = document.getElementById('colorbar');
+        const scaleMin = document.getElementById('scale-min');
+        const scaleMid = document.getElementById('scale-mid');
+        const scaleMax = document.getElementById('scale-max');
+
+        // --- シミュレーション初期化 (左端200mm=20グリッドが液相、それより右側は固相) ---
+        function initSimulation() {
+            simTime = 0.0;
+            advectionAccumulator = 0.0;
+            
+            // 200mm = 20グリッド (dx=0.01m=10mm)
+            const liquidBoundaryIndex = 20;
+
+            for (let i = 0; i < Nx; i++) {
+                for (let j = 0; j < Ny; j++) {
+                    if (i < liquidBoundaryIndex) {
+                        T[i][j] = T_inlet; // 液相 (1000℃)
+                        T_next[i][j] = T_inlet;
+                        Fs[i][j] = 0.0;
+                    } else {
+                        T[i][j] = T_COOL; // 固相ダミーバー模擬 (25℃)
+                        T_next[i][j] = T_COOL;
+                        Fs[i][j] = 1.0;
+                    }
+                }
+            }
+            updateStats();
+        }
+
+        // 温度から固相率を計算
+        function getFs(temp) {
+            if (temp >= T_LIQ) return 0.0;
+            if (temp <= T_SOL) return 1.0;
+            return (T_LIQ - temp) / (T_LIQ - T_SOL);
+        }
+
+        // 凝固潜熱を考慮した等価比熱の算出
+        function getEffectiveCp(temp) {
+            if (temp >= T_SOL && temp <= T_LIQ) {
+                return CP + (L_LATENT / (T_LIQ - T_SOL));
+            }
+            return CP;
+        }
+
+        // --- 物理計算ステップ (FDM界面抜熱モデル ＋ 物理引き抜きスプリッティング) ---
+        function stepSimulation() {
+            const u_cast = (castSpeedMin / 1000.0) / 60.0; // m/sに変換 (e.g., 80 mm/min = 0.00133 m/s)
+            const dt = 0.002; // 安定な時間ステップ固定
+            const k = K_COND;
+
+            // 二次冷却帯の熱伝達率決定 (エアギャップ熱抵抗に合わせて適切にスケール)
+            if (secCoolMode === 'air') {
+                h_spray = 30.0;
+            } else if (secCoolMode === 'mist') {
+                h_spray = 150.0;
+            } else if (secCoolMode === 'shower') {
+                h_spray = 400.0;
+            }
+
+            // --- 1. 内部グリッド (j=1 〜 Ny-2) の計算 : 界面放熱は含まず、純粋な伝熱のみ ---
+            for (let i = 1; i < Nx - 1; i++) {
+                for (let j = 1; j < Ny - 1; j++) {
+                    const t_c = T[i][j];
+                    const t_l = T[i - 1][j];
+                    const t_r = T[i + 1][j];
+                    const t_u = T[i][j - 1];
+                    const t_d = T[i][j + 1];
+
+                    const eff_cp = getEffectiveCp(t_c);
+                    const alpha = k / (RHO * eff_cp);
+
+                    // 2階中央差分による熱伝導
+                    const conductionX = (t_r - 2 * t_c + t_l) / (dx * dx);
+                    const conductionY = (t_u - 2 * t_c + t_d) / (dy * dy);
+
+                    T_next[i][j] = t_c + alpha * (conductionX + conductionY) * dt;
+
+                    if (isNaN(T_next[i][j])) T_next[i][j] = T_inlet;
+                }
+            }
+
+            // --- 2. 界面境界における抜熱 (上面 j=0, 下面 j=Ny-1) の離散化 ---
+            // ハーフセル熱収支に基づく界面抜熱計算
+            for (let i = 1; i < Nx - 1; i++) {
+                const isMold = (i < 30); // モールド領域(300mmまで)
+                const h = isMold ? h_mold : h_spray;
+
+                // 上面境界 (j=0) : 熱収支式
+                const t_c_top = T[i][0];
+                const eff_cp_top = getEffectiveCp(t_c_top);
+                const alpha_top = k / (RHO * eff_cp_top);
+
+                const d2T_dx2_top = (T[i+1][0] - 2 * T[i][0] + T[i-1][0]) / (dx * dx);
+                const d2T_dy2_top_half = (2 * (T[i][1] - t_c_top)) / (dy * dy); 
+                const cooling_term_top = (2 * h * (t_c_top - T_COOL)) / (RHO * eff_cp_top * dy);
+
+                T_next[i][0] = t_c_top + (alpha_top * (d2T_dx2_top + d2T_dy2_top_half) - cooling_term_top) * dt;
+
+                // 下面境界 (j=Ny-1) : 熱収支式
+                const t_c_bot = T[i][Ny - 1];
+                const eff_cp_bot = getEffectiveCp(t_c_bot);
+                const alpha_bot = k / (RHO * eff_cp_bot);
+
+                const d2T_dx2_bot = (T[i+1][Ny-1] - 2 * T[i][Ny-1] + T[i-1][Ny-1]) / (dx * dx);
+                const d2T_dy2_bot_half = (2 * (T[i][Ny-2] - t_c_bot)) / (dy * dy);
+                const cooling_term_bot = (2 * h * (t_c_bot - T_COOL)) / (RHO * eff_cp_bot * dy);
+
+                T_next[i][Ny - 1] = t_c_bot + (alpha_bot * (d2T_dx2_bot + d2T_dy2_bot_half) - cooling_term_bot) * dt;
+            }
+
+            // --- 3. 左端境界条件 (i=0, 流入口以外の壁面は断熱) ---
+            for (let j = 0; j < Ny; j++) {
+                if (j >= inletYStart && j <= inletYEnd) {
+                    T_next[0][j] = T_inlet; // 流入ノズル開口部
+                } else {
+                    T_next[0][j] = T[1][j]; // 完全な断熱境界
+                }
+            }
+
+            // 右端流出境界 (i=Nx-1, ゼロ勾配)
+            for (let j = 0; j < Ny; j++) {
+                T_next[Nx - 1][j] = T[Nx - 2][j];
+            }
+
+            // 熱伝導計算結果をTに反映
+            for (let i = 0; i < Nx; i++) {
+                for (let j = 0; j < Ny; j++) {
+                    T[i][j] = T_next[i][j];
+                }
+            }
+
+            // --- 4. 物理的な引き抜き（移流）スプリッティング処理 ---
+            advectionAccumulator += (u_cast * dt) / dx;
+
+            if (advectionAccumulator >= 1.0) {
+                const shiftCount = Math.floor(advectionAccumulator);
+                advectionAccumulator -= shiftCount;
+
+                // 格子全体を右に物理シフト
+                for (let i = Nx - 1; i >= 0; i--) {
+                    for (let j = 0; j < Ny; j++) {
+                        const targetI = i - shiftCount;
+                        if (targetI >= 0) {
+                            T_temp[i][j] = T[targetI][j];
+                        } else {
+                            // 常に左端から新しい湯が供給される
+                            if (j >= inletYStart && j <= inletYEnd) {
+                                T_temp[i][j] = T_inlet; 
+                            } else {
+                                T_temp[i][j] = T_inlet - 10.0; // 供給流入付近
+                            }
+                        }
+                    }
+                }
+
+                // スライド結果をメイン配列へ書き戻す
+                for (let i = 0; i < Nx; i++) {
+                    for (let j = 0; j < Ny; j++) {
+                        T[i][j] = T_temp[i][j];
+                    }
+                }
+            }
+
+            // 固相率の同期
+            for (let i = 0; i < Nx; i++) {
+                for (let j = 0; j < Ny; j++) {
+                    Fs[i][j] = getFs(T[i][j]);
+                }
+            }
+
+            simTime += dt;
+            animFrameCounter++;
+        }
+
+        // --- 温度をカラー値に変換 ---
+        function getTemperatureColor(temp) {
+            let r = 0, g = 0, b = 0;
+
+            if (temp < 200.0) {
+                const f = Math.max(0, (temp - 25.0) / 175.0);
+                r = Math.floor(10 + 20 * f);
+                g = Math.floor(15 + 40 * f);
+                b = Math.floor(50 + 100 * f);
+            } else if (temp < T_SOL) {
+                const f = (temp - 200.0) / (T_SOL - 200.0);
+                r = Math.floor(30 * (1 - f));
+                g = Math.floor(55 + 150 * f);
+                b = Math.floor(150 + 50 * (1 - f));
+            } else if (temp <= T_LIQ) {
+                const f = (temp - T_SOL) / (T_LIQ - T_SOL); 
+                r = Math.floor(220 + 35 * f);
+                g = Math.floor(180 - 100 * f);
+                b = Math.floor(20 * (1 - f));
+            } else {
+                const f = Math.min(1.0, (temp - T_LIQ) / (T_inlet - T_LIQ + 20));
+                r = 255;
+                g = Math.floor(80 * (1 - f) + 200 * f);
+                b = Math.floor(200 * f);
+            }
+
+            return `rgb(${r},${g},${b})`;
+        }
+
+        // --- 固相率(Fs)をカラー値に変換 ---
+        function getFsColor(fs, temp) {
+            if (fs === 1.0) {
+                return 'rgb(64, 78, 96)'; // 完全固相
+            } else if (fs === 0.0) {
+                const f_t = Math.min(1.0, (temp - T_LIQ) / 100);
+                return `rgb(${Math.floor(110 + 50 * f_t)}, 12, 12)`; // 完全液相
+            } else {
+                // 固液共存帯（マシィ領域）
+                const r = Math.floor(245 * (1 - fs) + 50 * fs);
+                const g = Math.floor(200 * fs);
+                const b = Math.floor(150 * (1 - fs));
+                return `rgb(${r}, ${g}, ${b})`;
+            }
+        }
+
+        // --- キャンバス描画 ---
+        function draw() {
+            const width = canvas.width;
+            const height = canvas.height;
+
+            // クリア
+            ctx.fillStyle = '#05070f';
+            ctx.fillRect(0, 0, width, height);
+
+            const displayHeight = height - 100; // 上下の放熱装飾用にマージン拡大
+            const topMargin = 50; 
+            const cellW = width / Nx;
+            const cellH = displayHeight / Ny;
+
+            // 1. セルデータ描画
+            for (let i = 0; i < Nx; i++) {
+                for (let j = 0; j < Ny; j++) {
+                    const x = i * cellW;
+                    const y = j * cellH + topMargin;
+
+                    let color;
+                    if (displayMode === 'temp') {
+                        color = getTemperatureColor(T[i][j]);
+                    } else {
+                        color = getFsColor(Fs[i][j], T[i][j]);
+                    }
+
+                    ctx.fillStyle = color;
+                    ctx.fillRect(Math.floor(x), Math.floor(y), Math.ceil(cellW), Math.ceil(cellH));
+                }
+            }
+
+            // 2. 水冷モールド境界 (x = 300mm 相当、グリッド30)
+            const moldX = 30 * cellW;
+            ctx.strokeStyle = 'rgba(14, 165, 233, 0.9)'; 
+            ctx.lineWidth = 3;
+            ctx.setLineDash([8, 4]);
+            ctx.beginPath();
+            ctx.moveTo(moldX, topMargin);
+            ctx.lineTo(moldX, height - 50);
+            ctx.stroke();
+            ctx.setLineDash([]); 
+
+            // テキストガイド
+            ctx.fillStyle = 'rgba(14, 165, 233, 1)';
+            ctx.font = 'bold 11px sans-serif';
+            ctx.fillText('← 収縮エアギャップ発生モールド帯 (300mm)', 15, 22);
+            ctx.fillStyle = 'rgba(156, 163, 175, 1)';
+            ctx.fillText('二次冷却帯 (スプレー/ミスト/空冷) →', moldX + 15, 22);
+
+            // 3. 流入口の範囲を左端にマーク
+            const inletY = inletYStart * cellH + topMargin;
+            const inletHeight = (inletYEnd - inletYStart + 1) * cellH;
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.85)';
+            ctx.fillRect(0, inletY, 8, inletHeight);
+            
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(0, inletY, 8, inletHeight);
+
+            // 4. 二次冷却帯のアニメーションビジュアル
+            if (isRunning) {
+                ctx.save();
+                if (secCoolMode === 'shower') {
+                    ctx.strokeStyle = 'rgba(56, 189, 248, 0.6)';
+                    ctx.lineWidth = 1.5;
+                    for (let xPos = moldX; xPos < width; xPos += 25) {
+                        ctx.beginPath();
+                        ctx.moveTo(xPos, topMargin - 25);
+                        ctx.lineTo(xPos, topMargin - 2);
+                        ctx.stroke();
+
+                        ctx.beginPath();
+                        ctx.moveTo(xPos, height - 50 + 2);
+                        ctx.lineTo(xPos, height - 50 + 25);
+                        ctx.stroke();
+                    }
+                    ctx.fillStyle = '#38bdf8';
+                    ctx.font = '9px sans-serif';
+                    ctx.fillText('🚿 強シャワー冷却中 (400 W/m²K)', moldX + 10, topMargin - 15);
+
+                } else if (secCoolMode === 'mist') {
+                    ctx.fillStyle = 'rgba(186, 230, 253, 0.5)';
+                    const offset = (animFrameCounter % 8);
+                    for (let xPos = moldX; xPos < width; xPos += 15) {
+                        ctx.beginPath();
+                        ctx.arc(xPos + offset, topMargin - 8, 2, 0, Math.PI * 2);
+                        ctx.arc(xPos - offset + 8, height - 50 + 8, 1.5, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                    ctx.fillStyle = '#bae6fd';
+                    ctx.font = '9px sans-serif';
+                    ctx.fillText('💨 ミストスプレー冷却中 (150 W/m²K)', moldX + 10, topMargin - 15);
+
+                } else if (secCoolMode === 'air') {
+                    ctx.strokeStyle = 'rgba(239, 68, 68, 0.4)';
+                    ctx.lineWidth = 1;
+                    const waveY = topMargin - 12 + Math.sin(animFrameCounter * 0.1) * 3;
+                    const waveBotY = height - 50 + 12 + Math.sin(animFrameCounter * 0.1 + Math.PI) * 3;
+                    
+                    ctx.beginPath();
+                    ctx.moveTo(moldX, waveY);
+                    for (let xPos = moldX; xPos < width; xPos += 10) {
+                        ctx.lineTo(xPos, waveY + Math.sin(xPos * 0.05 + animFrameCounter * 0.05) * 3);
+                    }
+                    ctx.stroke();
+
+                    ctx.beginPath();
+                    ctx.moveTo(moldX, waveBotY);
+                    for (let xPos = moldX; xPos < width; xPos += 10) {
+                        ctx.lineTo(xPos, waveBotY + Math.sin(xPos * 0.05 - animFrameCounter * 0.05) * 3);
+                    }
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#f87171';
+                    ctx.font = '9px sans-serif';
+                    ctx.fillText('♨ 自然空冷放熱中 (30 W/m²K)', moldX + 10, topMargin - 15);
+                }
+                ctx.restore();
+            }
+
+            // 5. 等温境界線 (液相線910℃ ＆ 固相線885℃) の追跡線
+            ctx.lineWidth = 2.5;
+            
+            // 固相線 (赤) の描画
+            ctx.strokeStyle = '#f87171';
+            ctx.beginPath();
+            let startSolid = false;
+            for (let j = 0; j < Ny; j++) {
+                let firstSolI = -1;
+                for (let i = 0; i < Nx; i++) {
+                    if (T[i][j] > T_SOL) {
+                        firstSolI = i;
+                        break;
+                    }
+                }
+                if (firstSolI !== -1) {
+                    const px = firstSolI * cellW;
+                    const py = j * cellH + cellH / 2 + topMargin;
+                    if (!startSolid) {
+                        ctx.moveTo(px, py);
+                        startSolid = true;
+                    } else {
+                        ctx.lineTo(px, py);
+                    }
+                }
+            }
+            if (startSolid) ctx.stroke();
+
+            // 液相線 (黄) の描画
+            ctx.strokeStyle = '#fbbf24';
+            ctx.beginPath();
+            let startLiq = false;
+            for (let j = 0; j < Ny; j++) {
+                let lastLiqI = -1;
+                for (let i = 0; i < Nx; i++) {
+                    if (T[i][j] >= T_LIQ) {
+                        lastLiqI = i;
+                    }
+                }
+                if (lastLiqI !== -1) {
+                    const px = lastLiqI * cellW;
+                    const py = j * cellH + cellH / 2 + topMargin;
+                    if (!startLiq) {
+                        ctx.moveTo(px, py);
+                        startLiq = true;
+                    } else {
+                        ctx.lineTo(px, py);
+                    }
+                }
+            }
+            if (startLiq) ctx.stroke();
+
+            // 凡例表示
+            ctx.fillStyle = '#f87171';
+            ctx.font = '11px sans-serif';
+            ctx.fillText('■ 固相境界 (885℃)', width - 240, height - 15);
+            ctx.fillStyle = '#fbbf24';
+            ctx.fillText('■ 液相境界 (910℃)', width - 120, height - 15);
+        }
+
+        // --- ステータス値の解析＆表示更新 ---
+        function updateStats() {
+            // 中心軸（y=20, 右端 x=Nx-1）の温度
+            const centerT = T[Nx - 1][20];
+            txtCenterTemp.textContent = `${centerT.toFixed(0)} ℃`;
+            if (centerT > T_SOL) {
+                txtCenterTemp.className = "text-2xl font-bold text-red-500 font-mono"; 
+            } else {
+                txtCenterTemp.className = "text-2xl font-bold text-emerald-400 font-mono"; 
+            }
+
+            // 最大ズンプ液相線到達距離
+            let maxLiqX = 0;
+            for (let j = 0; j < Ny; j++) {
+                for (let i = Nx - 1; i >= 0; i--) {
+                    if (T[i][j] >= T_LIQ) {
+                        if (i > maxLiqX) maxLiqX = i;
+                        break;
+                    }
+                }
+            }
+            const depthMm = maxLiqX * dx * 1000;
+            txtSumpDepth.textContent = `${depthMm.toFixed(0)} mm`;
+
+            // 完全凝固(固相線)距離
+            let maxSolX = 0;
+            for (let j = 0; j < Ny; j++) {
+                for (let i = Nx - 1; i >= 0; i--) {
+                    if (T[i][j] >= T_SOL) {
+                        if (i > maxSolX) maxSolX = i;
+                        break;
+                    }
+                }
+            }
+            const solidMm = maxSolX * dx * 1000;
+            txtSolidDepth.textContent = `${solidMm.toFixed(0)} mm`;
+
+            txtSimTime.textContent = simTime.toFixed(1);
+        }
+
+        // --- カラーバー凡例表示の同期 ---
+        function syncColorbar() {
+            if (displayMode === 'temp') {
+                colorbar.style.background = 'linear-gradient(to right, #001233, #004baf, #00a4e4, #f2994a, #eb5757, #ffffff)';
+                scaleMin.textContent = "25 ℃ (常温固相)";
+                scaleMid.textContent = "900 ℃ (固液共存・凝固フロント)";
+                scaleMax.textContent = `${T_inlet} ℃`;
+            } else {
+                colorbar.style.background = 'linear-gradient(to right, #404e60, #fbbf24, #991b1b)';
+                scaleMin.textContent = "Fs = 1.0 (完全固相)";
+                scaleMid.textContent = "Fs = 0.5 (半固相)";
+                scaleMax.textContent = "Fs = 0.0 (完全液相)";
+            }
+        }
+
+        // --- イベント群 ---
+        btnPause.addEventListener('click', () => {
+            isRunning = !isRunning;
+            if (isRunning) {
+                btnPauseText.textContent = "一時停止";
+                btnPause.className = "bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-semibold px-4 py-2 rounded shadow transition flex items-center gap-1";
+                statusDot.className = "inline-block w-3 h-3 rounded-full bg-green-500 animate-pulse";
+                statusText.textContent = "計算実行中";
+            } else {
+                btnPauseText.textContent = "再開";
+                btnPause.className = "bg-green-600 hover:bg-green-700 text-white font-semibold px-4 py-2 rounded shadow transition flex items-center gap-1";
+                statusDot.className = "inline-block w-3 h-3 rounded-full bg-yellow-500";
+                statusText.textContent = "一時停止中";
+            }
+        });
+
+        btnReset.addEventListener('click', () => {
+            initSimulation();
+        });
+
+        modeTemp.addEventListener('click', () => {
+            displayMode = 'temp';
+            modeTemp.className = "py-2 px-3 rounded text-sm font-medium transition bg-yellow-500 text-gray-900 shadow";
+            modeFs.className = "py-2 px-3 rounded text-sm font-medium transition bg-gray-700 text-gray-300 hover:bg-gray-600";
+            syncColorbar();
+        });
+
+        modeFs.addEventListener('click', () => {
+            displayMode = 'fs';
+            modeFs.className = "py-2 px-3 rounded text-sm font-medium transition bg-yellow-500 text-gray-900 shadow";
+            modeTemp.className = "py-2 px-3 rounded text-sm font-medium transition bg-gray-700 text-gray-300 hover:bg-gray-600";
+            syncColorbar();
+        });
+
+        // スライダー
+        sliderSpeed.addEventListener('input', (e) => {
+            castSpeedMin = parseFloat(e.target.value);
+            valSpeed.textContent = `${castSpeedMin} mm/min`;
+        });
+
+        sliderTemp.addEventListener('input', (e) => {
+            T_inlet = parseFloat(e.target.value);
+            valTemp.textContent = `${T_inlet} ℃`;
+            syncColorbar();
+        });
+
+        sliderH.addEventListener('input', (e) => {
+            h_mold = parseFloat(e.target.value);
+            valH.textContent = `${h_mold} W/m²K`;
+        });
+
+        // サブステップスライダーイベント
+        sliderSubsteps.addEventListener('input', (e) => {
+            substeps = parseInt(e.target.value);
+            // 表示用の倍率テキスト（15ステップ = 1.0x基準とした場合の相対倍率）
+            const multiplier = (substeps / 15).toFixed(1);
+            valSubsteps.textContent = `${multiplier}x (${substeps}s/f)`;
+        });
+
+        // 二次冷却ラジオボタン変更監視
+        document.querySelectorAll('input[name="cool-mode"]').forEach(radio => {
+            radio.addEventListener('change', (e) => {
+                secCoolMode = e.target.value;
+            });
+        });
+
+        // --- ループ処理 ---
+        function loop() {
+            if (isRunning) {
+                // スライダーから取得した substeps 分、計算を回す（時間の加速）
+                for (let k = 0; k < substeps; k++) {
+                    stepSimulation();
+                }
+                updateStats();
+            }
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        // 起動処理
+        window.onload = function() {
+            initSimulation();
+            syncColorbar();
+            
+            // 初期の倍率表示をセット
+            const initialMultiplier = (substeps / 15).toFixed(1);
+            valSubsteps.textContent = `${initialMultiplier}x (${substeps}s/f)`;
+            
+            loop();
+        }
+    </script>
+</body>
+</html>
